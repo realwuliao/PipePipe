@@ -40,6 +40,28 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Use installed JDK without Foojay provisioning
+        working-directory: source/PipePipeClient
+        shell: bash
+        run: |
+          # setup-java provides the JDK required by both Client and Extractor.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          settings = Path("settings.gradle")
+          content = settings.read_text()
+          plugin_block = (
+              "plugins {\n"
+              "    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'\n"
+              "}\n"
+          )
+          if content.count(plugin_block) != 1:
+              raise SystemExit("Unexpected Foojay configuration in PipePipe v5.6.2")
+          settings.write_text(content.replace(plugin_block, "", 1))
+          print("Removed Foojay provisioning plugin; using the installed JDK 25")
+          PY
+          java -version
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
