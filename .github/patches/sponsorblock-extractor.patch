@@ -1,0 +1,557 @@
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/services/bilibili/extractors/BillibiliStreamExtractor.java b/extractor/src/main/java/org/schabi/newpipe/extractor/services/bilibili/extractors/BillibiliStreamExtractor.java
+index 94cd5e86..5701e7c5 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/services/bilibili/extractors/BillibiliStreamExtractor.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/services/bilibili/extractors/BillibiliStreamExtractor.java
+@@ -72,6 +72,20 @@ public class BillibiliStreamExtractor extends StreamExtractor {
+         this.watchDataCache = watchDataCache;
+     }
+ 
++    /**
++     * Returns the video's BVID resolved by {@link #fetchPage()}, or null if unavailable.
++     */
++    public String getBvid() {
++        return bvid;
++    }
++
++    /**
++     * Returns the current video's CID resolved by {@link #fetchPage()}, or zero if unavailable.
++     */
++    public long getCid() {
++        return cid;
++    }
++
+     public static <T> T[] repeat(T[] arr, int newLength) {
+         T[] dup = Arrays.copyOf(arr, newLength);
+         for (int last = arr.length; last != 0 && last < newLength; last <<= 1) {
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelper.java b/extractor/src/main/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelper.java
+index 0d49b942..803c560f 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelper.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelper.java
+@@ -12,6 +12,7 @@ import org.schabi.newpipe.extractor.downloader.Response;
+ import org.schabi.newpipe.extractor.exceptions.ParsingException;
+ import org.schabi.newpipe.extractor.exceptions.AntiBotException;
+ import org.schabi.newpipe.extractor.services.bilibili.BilibiliService;
++import org.schabi.newpipe.extractor.services.bilibili.extractors.BillibiliStreamExtractor;
+ import org.schabi.newpipe.extractor.stream.StreamExtractor;
+ import org.schabi.newpipe.extractor.stream.StreamInfo;
+ import org.schabi.newpipe.extractor.utils.Utils;
+@@ -23,6 +24,8 @@ import java.util.ArrayList;
+ 
+ public final class SponsorBlockExtractorHelper {
+ 
++    private static final String BILIBILI_API_URL = "https://bsb.prts.cc/api/";
++
+     private SponsorBlockExtractorHelper() {
+     }
+ 
+@@ -35,8 +38,20 @@ public final class SponsorBlockExtractorHelper {
+             return new SponsorBlockSegment[0];
+         }
+ 
+-        String videoId = extractor.getId();
+-        videoId = videoId.split("\\?")[0];
++        final boolean isBilibili = extractor.getServiceId() == ServiceList.BiliBili.getServiceId();
++        String videoId = extractor.getId().split("\\?")[0];
++        long cid = 0;
++        if (isBilibili) {
++            if (!(extractor instanceof BillibiliStreamExtractor)) {
++                return new SponsorBlockSegment[0];
++            }
++            final BillibiliStreamExtractor bilibiliExtractor = (BillibiliStreamExtractor) extractor;
++            videoId = bilibiliExtractor.getBvid();
++            cid = bilibiliExtractor.getCid();
++            if (videoId == null || videoId.isEmpty() || cid <= 0) {
++                return new SponsorBlockSegment[0];
++            }
++        }
+ 
+         final ArrayList<String> categoryParamList = new ArrayList<>();
+ 
+@@ -86,17 +101,17 @@ public final class SponsorBlockExtractorHelper {
+         }
+ 
+         final String apiUrl = getApiUrl(extractor.getServiceId());
+-        // bsbsb.top (BiliBili SponsorBlock) rejects unknown query parameters,
+-        // while sponsor.ajay.app requires the userAgent one.
++        // Bilibili SponsorBlock rejects unknown query parameters; YouTube accepts userAgent.
+         final String url = apiUrl + "skipSegments/" + videoIdHash.substring(0, 4)
+                 + "?categories=" + categoryParams
+                 + "&actionTypes=" + actionParams
+-                + (apiUrl.contains("bsbsb.top") ? "" : "&userAgent=Mozilla/5.0");
++                + (isBilibili ? "" : "&userAgent=Mozilla/5.0");
+ 
+         JsonArray responseArray = null;
+ 
+         try {
+-            final String responseBody = NewPipe.getDownloader().get(url, url.contains("bsbsb.top")? BilibiliService.getSponsorBlockHeaders(): null).responseBody();
++            final String responseBody = NewPipe.getDownloader().get(url,
++                    isBilibili ? BilibiliService.getSponsorBlockHeaders() : null).responseBody();
+ 
+             responseArray = JsonParser.array().from(responseBody);
+         } catch (AntiBotException | IOException | JsonParserException e) {
+@@ -125,6 +140,11 @@ public final class SponsorBlockExtractorHelper {
+             for (final Object obj2 : segmentArray) {
+                 final JsonObject jObj2 = (JsonObject) obj2;
+ 
++                // A BVID can contain multiple parts. Never apply another part's segments.
++                if (isBilibili && !Long.toString(cid).equals(String.valueOf(jObj2.get("cid")))) {
++                    continue;
++                }
++
+                 final JsonArray segmentInfo = (JsonArray) jObj2.get("segment");
+                 if (segmentInfo == null) {
+                     continue;
+@@ -159,8 +179,15 @@ public final class SponsorBlockExtractorHelper {
+         }
+ 
+ 
+-        String videoId = streamInfo.getId();
+-        videoId = videoId.split("\\?")[0];
++        final boolean isBilibili = streamInfo.getServiceId() == ServiceList.BiliBili.getServiceId();
++        String videoId = streamInfo.getId().split("\\?")[0];
++        final long cid = streamInfo.getSponsorBlockCid();
++        if (isBilibili) {
++            videoId = streamInfo.getSponsorBlockVideoId();
++            if (videoId == null || videoId.isEmpty() || cid <= 0) {
++                throw new IOException("Bilibili video metadata is required to submit a segment");
++            }
++        }
+ 
+         final String actionType = segment.category == SponsorBlockCategory.HIGHLIGHT
+                 ? "poi"
+@@ -177,10 +204,10 @@ public final class SponsorBlockExtractorHelper {
+                 + "&endTime=" + endInSeconds
+                 + "&category=" + segment.category.getApiName()
+                 + "&userID=" + userId
+-                // bsbsb.top (BiliBili SponsorBlock) rejects unknown query parameters
+-                + (apiUrl.contains("bsbsb.top") ? "" : "&userAgent=PipePipe/1.1.0")
++                + (isBilibili ? "&cid=" + cid : "&userAgent=PipePipe/1.1.0")
+                 + "&actionType=" + actionType;
+-        return NewPipe.getDownloader().post(url, apiUrl.contains("bsbsb.top")? BilibiliService.getSponsorBlockHeaders(): null, new byte[0]);
++        return NewPipe.getDownloader().post(url,
++                isBilibili ? BilibiliService.getSponsorBlockHeaders() : null, new byte[0]);
+     }
+ 
+     public static Response submitSponsorBlockSegmentVote(final String uuid,
+@@ -188,12 +215,28 @@ public final class SponsorBlockExtractorHelper {
+                                                           final int vote,
+                                                           final String userId)
+             throws IOException, AntiBotException {
++        // Preserve the existing public overload for callers using the known Bilibili nodes.
++        final boolean isBilibili = apiUrl.startsWith(BILIBILI_API_URL)
++                || apiUrl.startsWith("https://bsb.mugendaimewtype.com/api/")
++                || apiUrl.startsWith("https://bsbsb.top/api/");
++        return submitSponsorBlockSegmentVote(uuid, apiUrl, vote, userId,
++                isBilibili ? ServiceList.BiliBili.getServiceId() : ServiceList.YouTube.getServiceId());
++    }
++
++    public static Response submitSponsorBlockSegmentVote(final String uuid,
++                                                          final String apiUrl,
++                                                          final int vote,
++                                                          final String userId,
++                                                          final int serviceId)
++            throws IOException, AntiBotException {
++        final boolean isBilibili = serviceId == ServiceList.BiliBili.getServiceId();
+         final String url = apiUrl + "voteOnSponsorTime?"
+                 + "UUID=" + uuid
+                 + "&userID=" + userId
+                 + "&type=" + vote;
+ 
+-        return NewPipe.getDownloader().post(url, apiUrl.contains("bsbsb.top")? BilibiliService.getSponsorBlockHeaders(): null, new byte[0]);
++        return NewPipe.getDownloader().post(url,
++                isBilibili ? BilibiliService.getSponsorBlockHeaders() : null, new byte[0]);
+     }
+ 
+     public static String getApiUrl(StreamInfo streamInfo) {
+@@ -205,7 +248,7 @@ public final class SponsorBlockExtractorHelper {
+         if (serviceId == ServiceList.YouTube.getServiceId()) {
+             apiUrl = "https://sponsor.ajay.app/api/";
+         } else if (serviceId == ServiceList.BiliBili.getServiceId()) {
+-            apiUrl = "https://bsbsb.top/api/";
++            apiUrl = BILIBILI_API_URL;
+         }
+         return apiUrl;
+     }
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java b/extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java
+index 9e4a21c8..992edb8e 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/stream/StreamInfo.java
+@@ -7,6 +7,7 @@ import org.schabi.newpipe.extractor.exceptions.ContentNotSupportedException;
+ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+ import org.schabi.newpipe.extractor.exceptions.ParsingException;
+ import org.schabi.newpipe.extractor.localization.DateWrapper;
++import org.schabi.newpipe.extractor.services.bilibili.extractors.BillibiliStreamExtractor;
+ import org.schabi.newpipe.extractor.sponsorblock.SponsorBlockApiSettings;
+ import org.schabi.newpipe.extractor.sponsorblock.SponsorBlockExtractorHelper;
+ import org.schabi.newpipe.extractor.sponsorblock.SponsorBlockSegment;
+@@ -98,8 +99,11 @@ public class StreamInfo extends Info {
+         final AtomicReference<SponsorBlockSegment[]> sponsorBlockSegments =
+                 new AtomicReference<>();
+         final CountDownLatch sponsorBlockFinished = new CountDownLatch(1);
++        final boolean deferSponsorBlock =
++                extractor.getServiceId() == ServiceList.BiliBili.getServiceId();
++        final Thread sponsorBlockThread;
+         if (sponsorBlockApiSettings != null) {
+-            new Thread(() -> {
++            sponsorBlockThread = new Thread(() -> {
+                 final long sponsorBlockStartedAt = System.nanoTime();
+                 try {
+                     sponsorBlockSegments.set(SponsorBlockExtractorHelper.getSegments(
+@@ -110,16 +114,31 @@ public class StreamInfo extends Info {
+                     logPerformance(performanceId, "sponsorBlock.request", sponsorBlockStartedAt);
+                     sponsorBlockFinished.countDown();
+                 }
+-            }, "SponsorBlock-" + performanceId).start();
++            }, "SponsorBlock-" + performanceId);
++            if (!deferSponsorBlock) {
++                sponsorBlockThread.start();
++            }
++        } else {
++            sponsorBlockThread = null;
+         }
+ 
+         long stageStartedAt = System.nanoTime();
+         extractor.fetchPage();
+         logPerformance(performanceId, "streamInfo.fetchPage", stageStartedAt);
++        if (sponsorBlockThread != null && deferSponsorBlock) {
++            // Bilibili resolves the current video's BVID and CID during fetchPage().
++            sponsorBlockThread.start();
++        }
+         final StreamInfo streamInfo;
+         try {
+             stageStartedAt = System.nanoTime();
+             streamInfo = extractImportantData(extractor);
++            if (extractor instanceof BillibiliStreamExtractor) {
++                final BillibiliStreamExtractor bilibiliExtractor =
++                        (BillibiliStreamExtractor) extractor;
++                streamInfo.setSponsorBlockVideoId(bilibiliExtractor.getBvid());
++                streamInfo.setSponsorBlockCid(bilibiliExtractor.getCid());
++            }
+             logPerformance(performanceId, "streamInfo.important", stageStartedAt);
+             stageStartedAt = System.nanoTime();
+             extractStreams(streamInfo, extractor);
+@@ -588,6 +607,9 @@ public class StreamInfo extends Info {
+     private List<StreamInfoItem> partitions = new ArrayList<>();
+     private boolean shortFormContent = false;
+     private List<SponsorBlockSegment> sponsorBlockSegments = new ArrayList<>();
++    @Nullable
++    private String sponsorBlockVideoId;
++    private long sponsorBlockCid;
+     private boolean fetchSponsorBlockFinished = false;
+     private boolean membersOnly = false;
+ 
+@@ -1053,6 +1075,23 @@ public class StreamInfo extends Info {
+         this.shortFormContent = isShortFormContent;
+     }
+ 
++    @Nullable
++    public String getSponsorBlockVideoId() {
++        return sponsorBlockVideoId;
++    }
++
++    public void setSponsorBlockVideoId(@Nullable final String sponsorBlockVideoId) {
++        this.sponsorBlockVideoId = sponsorBlockVideoId;
++    }
++
++    public long getSponsorBlockCid() {
++        return sponsorBlockCid;
++    }
++
++    public void setSponsorBlockCid(final long sponsorBlockCid) {
++        this.sponsorBlockCid = sponsorBlockCid;
++    }
++
+     public SponsorBlockSegment[] getSponsorBlockSegments() {
+         return sponsorBlockSegments.toArray(new SponsorBlockSegment[0]);
+     }
+diff --git a/extractor/src/test/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelperTest.java b/extractor/src/test/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelperTest.java
+new file mode 100644
+index 00000000..1aa6e1f5
+--- /dev/null
++++ b/extractor/src/test/java/org/schabi/newpipe/extractor/sponsorblock/SponsorBlockExtractorHelperTest.java
+@@ -0,0 +1,285 @@
++package org.schabi.newpipe.extractor.sponsorblock;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.schabi.newpipe.extractor.NewPipe;
++import org.schabi.newpipe.extractor.ServiceList;
++import org.schabi.newpipe.extractor.downloader.CancellableCall;
++import org.schabi.newpipe.extractor.downloader.Downloader;
++import org.schabi.newpipe.extractor.downloader.Request;
++import org.schabi.newpipe.extractor.downloader.Response;
++import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
++import org.schabi.newpipe.extractor.services.bilibili.WatchDataCache;
++import org.schabi.newpipe.extractor.services.bilibili.extractors.BillibiliStreamExtractor;
++import org.schabi.newpipe.extractor.stream.StreamExtractor;
++import org.schabi.newpipe.extractor.stream.StreamInfo;
++
++import java.io.IOException;
++import java.net.URI;
++import java.net.URLDecoder;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++class SponsorBlockExtractorHelperTest {
++    private static final String BVID = "BV1KLgkzzEb1";
++    private static final long CID = 30774595563L;
++    private static final String BILIBILI_API = "https://bsb.prts.cc/api/";
++    private static final String ALTERNATIVE_BILIBILI_API =
++            "https://bsb.mugendaimewtype.com/api/";
++
++    private RecordingDownloader downloader;
++    private SponsorBlockApiSettings settings;
++
++    @BeforeEach
++    void setUp() {
++        downloader = new RecordingDownloader();
++        NewPipe.init(downloader);
++        settings = new SponsorBlockApiSettings();
++        settings.includeSponsorCategory = true;
++    }
++
++    @Test
++    void bilibiliLookupUsesResolvedBvidAndCidAtNewNode() throws Exception {
++        // An episode link's extractor ID is not the BVID used by SponsorBlock.
++        SponsorBlockExtractorHelper.getSegments(bilibiliExtractor(BVID, CID), settings);
++
++        final Request request = onlyRequest();
++        assertEquals("GET", request.httpMethod());
++        assertEquals(BILIBILI_API + "skipSegments/d5c2", endpoint(request));
++        final Map<String, String> query = query(request);
++        assertFalse(query.containsKey("cid"));
++        assertEquals("[\"sponsor\"]", query.get("categories"));
++        assertEquals("[\"skip\",\"poi\"]", query.get("actionTypes"));
++        assertFalse(query.containsKey("userAgent"));
++        assertEquals(List.of("PipePipe"), request.headers().get("Origin"));
++    }
++
++    @Test
++    void bilibiliLookupFiltersOtherPagesAndConvertsSecondsToMilliseconds() throws Exception {
++        // Include another P, missing CID, and another BVID to simulate a hash-prefix response.
++        downloader.responseBody = """
++                [
++                  {
++                    "videoID": "BV1KLgkzzEb1",
++                    "segments": [
++                      {"UUID":"string-cid", "cid":"30774595563", "segment":[1.25, 3.75],
++                       "category":"sponsor", "actionType":"skip"},
++                      {"UUID":"number-cid", "cid":30774595563, "segment":[8.5, 12],
++                       "category":"sponsor", "actionType":"skip"},
++                      {"UUID":"other-page", "cid":"30774595564", "segment":[15, 20],
++                       "category":"sponsor", "actionType":"skip"},
++                      {"UUID":"unknown-page", "segment":[25, 30],
++                       "category":"sponsor", "actionType":"skip"}
++                    ]
++                  },
++                  {
++                    "videoID": "BV1G2mRzjErE",
++                    "segments": [
++                      {"UUID":"other-video", "cid":"30774595563", "segment":[35, 40],
++                       "category":"sponsor", "actionType":"skip"}
++                    ]
++                  }
++                ]
++                """;
++
++        final SponsorBlockSegment[] segments = SponsorBlockExtractorHelper.getSegments(
++                bilibiliExtractor(BVID, CID), settings);
++
++        assertEquals(2, segments.length);
++        assertEquals("string-cid", segments[0].uuid);
++        assertEquals(1250.0, segments[0].startTime);
++        assertEquals(3750.0, segments[0].endTime);
++        assertEquals(SponsorBlockCategory.SPONSOR, segments[0].category);
++        assertEquals(SponsorBlockAction.SKIP, segments[0].action);
++        assertEquals(ServiceList.BiliBili.getServiceId(), segments[0].serviceId);
++        assertEquals("number-cid", segments[1].uuid);
++        assertEquals(8500.0, segments[1].startTime);
++        assertEquals(12000.0, segments[1].endTime);
++        onlyRequest();
++    }
++
++    @Test
++    void bilibiliLookupDoesNotQueryUnresolvedVideoOrPage() throws Exception {
++        assertEquals(0, SponsorBlockExtractorHelper.getSegments(
++                bilibiliExtractor(null, CID), settings).length);
++        assertEquals(0, SponsorBlockExtractorHelper.getSegments(
++                bilibiliExtractor("", CID), settings).length);
++        assertEquals(0, SponsorBlockExtractorHelper.getSegments(
++                bilibiliExtractor(BVID, 0), settings).length);
++        assertTrue(downloader.requests.isEmpty());
++    }
++
++    @Test
++    void youtubeLookupPreservesUserAgentAndAcceptsSegmentsWithoutCid() throws Exception {
++        downloader.responseBody = """
++                [{"videoID":"dQw4w9WgXcQ", "segments":[
++                  {"UUID":"youtube-segment", "segment":[1.25, 3.75],
++                   "category":"sponsor", "actionType":"skip"}
++                ]}]
++                """;
++        final StreamExtractor extractor = ServiceList.YouTube.getStreamExtractor(
++                "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
++
++        final SponsorBlockSegment[] segments = SponsorBlockExtractorHelper.getSegments(
++                extractor, settings);
++
++        final Request request = onlyRequest();
++        assertEquals("https://sponsor.ajay.app/api/skipSegments/5f6b", endpoint(request));
++        assertEquals("Mozilla/5.0", query(request).get("userAgent"));
++        assertFalse(query(request).containsKey("cid"));
++        assertFalse(request.headers().containsKey("Origin"));
++        assertEquals(1, segments.length);
++        assertEquals("youtube-segment", segments[0].uuid);
++        assertEquals(1250.0, segments[0].startTime);
++        assertEquals(3750.0, segments[0].endTime);
++    }
++
++    @Test
++    void bilibiliSubmissionUsesResolvedVideoAndPageAtAlternativeNode() throws Exception {
++        final StreamInfo info = bilibiliInfo(BVID, CID);
++
++        SponsorBlockExtractorHelper.submitSponsorBlockSegment(
++                info, sponsorSegment(), ALTERNATIVE_BILIBILI_API, "test-user");
++
++        final Request request = onlyRequest();
++        assertEquals("POST", request.httpMethod());
++        assertEquals(ALTERNATIVE_BILIBILI_API + "skipSegments", endpoint(request));
++        final Map<String, String> query = query(request);
++        assertEquals(BVID, query.get("videoID"));
++        assertEquals(Long.toString(CID), query.get("cid"));
++        assertEquals("1.25", query.get("startTime"));
++        assertEquals("3.75", query.get("endTime"));
++        assertEquals("sponsor", query.get("category"));
++        assertEquals("skip", query.get("actionType"));
++        assertEquals("test-user", query.get("userID"));
++        assertFalse(query.containsKey("userAgent"));
++        assertEquals(List.of("PipePipe"), request.headers().get("Origin"));
++    }
++
++    @Test
++    void bilibiliSubmissionRejectsUnresolvedVideoAndPage() {
++        assertThrows(IOException.class, () -> SponsorBlockExtractorHelper.submitSponsorBlockSegment(
++                bilibiliInfo(null, CID), sponsorSegment(), BILIBILI_API, "test-user"));
++        assertThrows(IOException.class, () -> SponsorBlockExtractorHelper.submitSponsorBlockSegment(
++                bilibiliInfo(BVID, 0), sponsorSegment(), BILIBILI_API, "test-user"));
++        assertTrue(downloader.requests.isEmpty());
++    }
++
++    @Test
++    void youtubeSubmissionPreservesUserAgent() throws Exception {
++        final StreamInfo info = new StreamInfo(ServiceList.YouTube.getServiceId(), "dQw4w9WgXcQ",
++                "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "video");
++        final SponsorBlockSegment segment = new SponsorBlockSegment("test-segment", 1250, 3750,
++                SponsorBlockCategory.SPONSOR, SponsorBlockAction.SKIP,
++                ServiceList.YouTube.getServiceId());
++
++        SponsorBlockExtractorHelper.submitSponsorBlockSegment(
++                info, segment, "https://sponsor.ajay.app/api/", "test-user");
++
++        final Request request = onlyRequest();
++        assertEquals("dQw4w9WgXcQ", query(request).get("videoID"));
++        assertEquals("PipePipe/1.1.0", query(request).get("userAgent"));
++        assertFalse(query(request).containsKey("cid"));
++        assertFalse(request.headers().containsKey("Origin"));
++    }
++
++    @Test
++    void bilibiliVoteUsesHeadersForServiceAtAlternativeNode() throws Exception {
++        SponsorBlockExtractorHelper.submitSponsorBlockSegmentVote("test-segment",
++                ALTERNATIVE_BILIBILI_API, 1, "test-user", ServiceList.BiliBili.getServiceId());
++
++        final Request request = onlyRequest();
++        assertEquals("POST", request.httpMethod());
++        assertEquals(ALTERNATIVE_BILIBILI_API + "voteOnSponsorTime", endpoint(request));
++        assertEquals("test-segment", query(request).get("UUID"));
++        assertEquals("test-user", query(request).get("userID"));
++        assertEquals("1", query(request).get("type"));
++        assertEquals(List.of("PipePipe"), request.headers().get("Origin"));
++    }
++
++    @Test
++    void youtubeVotePreservesHeaderBehavior() throws Exception {
++        SponsorBlockExtractorHelper.submitSponsorBlockSegmentVote("test-segment",
++                "https://sponsor.ajay.app/api/", 1, "test-user", ServiceList.YouTube.getServiceId());
++
++        final Request request = onlyRequest();
++        assertEquals("https://sponsor.ajay.app/api/voteOnSponsorTime", endpoint(request));
++        assertFalse(request.headers().containsKey("Origin"));
++    }
++
++    private static BillibiliStreamExtractor bilibiliExtractor(final String bvid, final long cid) {
++        final String url = "https://www.bilibili.com/bangumi/play/ep123";
++        return new BillibiliStreamExtractor(ServiceList.BiliBili,
++                new LinkHandler(url, url, "ep123"), new WatchDataCache()) {
++            @Override
++            public String getBvid() {
++                return bvid;
++            }
++
++            @Override
++            public long getCid() {
++                return cid;
++            }
++        };
++    }
++
++    private static StreamInfo bilibiliInfo(final String bvid, final long cid) {
++        final StreamInfo info = new StreamInfo(ServiceList.BiliBili.getServiceId(), "ep123",
++                "https://www.bilibili.com/bangumi/play/ep123", "episode");
++        info.setSponsorBlockVideoId(bvid);
++        info.setSponsorBlockCid(cid);
++        return info;
++    }
++
++    private static SponsorBlockSegment sponsorSegment() {
++        return new SponsorBlockSegment("test-segment", 1250, 3750,
++                SponsorBlockCategory.SPONSOR, SponsorBlockAction.SKIP,
++                ServiceList.BiliBili.getServiceId());
++    }
++
++    private Request onlyRequest() {
++        assertEquals(1, downloader.requests.size());
++        return downloader.requests.get(0);
++    }
++
++    private static String endpoint(final Request request) {
++        return request.url().split("\\?", 2)[0];
++    }
++
++    private static Map<String, String> query(final Request request) {
++        final Map<String, String> result = new LinkedHashMap<>();
++        for (final String parameter : URI.create(request.url()).getRawQuery().split("&")) {
++            final String[] pair = parameter.split("=", 2);
++            result.put(URLDecoder.decode(pair[0], StandardCharsets.UTF_8),
++                    URLDecoder.decode(pair[1], StandardCharsets.UTF_8));
++        }
++        return result;
++    }
++
++    /** Records requests and returns local data; these tests never make a network connection. */
++    private static final class RecordingDownloader extends Downloader {
++        private final List<Request> requests = new ArrayList<>();
++        private String responseBody = "[]";
++
++        @Override
++        public Response execute(final Request request) {
++            requests.add(request);
++            return new Response(200, "OK", Collections.emptyMap(), responseBody,
++                    responseBody.getBytes(StandardCharsets.UTF_8), request.url());
++        }
++
++        @Override
++        public CancellableCall executeAsync(final Request request, final AsyncCallback callback) {
++            throw new AssertionError("SponsorBlock tests must use the local synchronous downloader");
++        }
++    }
++}

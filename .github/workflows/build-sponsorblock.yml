@@ -1,0 +1,68 @@
+name: Build PipePipe with Bilibili SponsorBlock
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout workflow and patches
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout PipePipe v5.6.2
+        uses: actions/checkout@v4
+        with:
+          repository: InfinityLoop1308/PipePipe
+          ref: 6e9ce1f21dea2de196485fd1c92aad7c397b0f09
+          path: source
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Apply SponsorBlock changes
+        shell: bash
+        run: |
+          git -C source/PipePipeExtractor apply --check "$GITHUB_WORKSPACE/.github/patches/sponsorblock-extractor.patch"
+          git -C source/PipePipeClient apply --check "$GITHUB_WORKSPACE/.github/patches/sponsorblock-client.patch"
+          git -C source/PipePipeExtractor apply "$GITHUB_WORKSPACE/.github/patches/sponsorblock-extractor.patch"
+          git -C source/PipePipeClient apply "$GITHUB_WORKSPACE/.github/patches/sponsorblock-client.patch"
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Android SDK directory
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-sdk"
+          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37 build-tools;36.0.0'
+
+      - name: Build debug APKs
+        working-directory: source/PipePipeClient
+        run: ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --no-parallel --stacktrace
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: PipePipe-5.6.2-SponsorBlock-debug
+          path: source/PipePipeClient/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

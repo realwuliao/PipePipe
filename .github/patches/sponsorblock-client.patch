@@ -1,0 +1,15 @@
+diff --git a/app/src/main/java/org/schabi/newpipe/fragments/list/sponsorblock/SponsorBlockSegmentListAdapter.java b/app/src/main/java/org/schabi/newpipe/fragments/list/sponsorblock/SponsorBlockSegmentListAdapter.java
+index 6ba6708f1..3da94bfd7 100644
+--- a/app/src/main/java/org/schabi/newpipe/fragments/list/sponsorblock/SponsorBlockSegmentListAdapter.java
++++ b/app/src/main/java/org/schabi/newpipe/fragments/list/sponsorblock/SponsorBlockSegmentListAdapter.java
+@@ -239,7 +239,9 @@ public class SponsorBlockSegmentListAdapter extends
+             voteSubscriber = Single.fromCallable(() -> {
+                         isVoting = true;
+                         return SponsorBlockExtractorHelper.submitSponsorBlockSegmentVote(
+-                                segmentUuid, SponsorBlockExtractorHelper.getApiUrl(segmentServiceId), value, userId);
++                                segmentUuid,
++                                SponsorBlockExtractorHelper.getApiUrl(segmentServiceId),
++                                value, userId, segmentServiceId);
+                     })
+                     .subscribeOn(Schedulers.io())
+                     .observeOn(AndroidSchedulers.mainThread())
